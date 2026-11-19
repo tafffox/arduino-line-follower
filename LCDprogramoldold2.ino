@@ -23,12 +23,11 @@ int turnInner  = 40;   // Inner wheel speed on gentle turn
 int pivotSpeed = 165;  // Reverse/pivot speed for sharp 45° corners
 
 // State memory for sharp corner recovery
-// 0 = straight, -1 = last saw line on LEFT, 1 = last saw line on RIGHT
-int lastDir = 0;
-unsigned long lastLineSeenMs = 0;
+int lastDir = 0; // 0 = straight, -1 = last saw line on LEFT, 1 = last saw line on RIGHT
+unsigned long lastLineSeenMs = 0; // last seen time
 const unsigned long cornerMemoryMs = 350;  // How long to keep pivoting after losing tape
 
-unsigned long lastLcdUpdate = 0;
+unsigned long lastLcdUpdate = 0; 
 
 void setup() {
   pinMode(ENA, OUTPUT);
