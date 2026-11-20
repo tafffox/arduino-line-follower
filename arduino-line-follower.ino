@@ -21,11 +21,11 @@ const int ANA_L = A4;
 const int ANA_R = A5;
 
 // --- TRACK-TUNED SPEEDS ---
-int baseSpeed     = 95;
-int gentleOuter   = 145;  // Snappy alignment after pivot
-int gentleLeftRev = 0;  // Light reverse for left alignment
-int pivotOuter    = 255;  // Restore full torque to overcome friction on 90 deg pivot
-int pivotLeftRev  = -160; // Restore full reverse torque for 90 deg left
+int baseSpeed     = 11;
+int gentleOuter   = 180;  // Snappy alignment after pivot
+int gentleLeftRev = 0;    // Brake on left alignment
+int pivotOuter    = 255;  // Full torque to overcome friction on 90 deg pivot
+int pivotLeftRev  = 0; // Full reverse torque for 90 deg left
 int testSpeed     = 220;
 
 // --- TURN PERSISTENCE & FINISH STOP ---
@@ -37,10 +37,10 @@ unsigned long blackStartMs    = 0;
 unsigned long lastLineSeenMs  = 0;
 unsigned long allBlackStartMs = 0;
 
-const unsigned long normalHoldMs   = 0; // Alignment hold for 45 deg & post-pivot
+const unsigned long normalHoldMs   = 0;    // Stops holding normal turns past the tape
 const unsigned long sharp90HoldMs  = 1200; // Long W/W pivot for 90 deg turns
-const unsigned long sharpTriggerMs = 25;  // Single-sensor time to arm 90 deg mode
-const unsigned long finishHoldMs   = 50;  // Continuous B/B time to trigger finish stop
+const unsigned long sharpTriggerMs = 25;   // Single-sensor time to arm 90 deg mode
+const unsigned long finishHoldMs   = 50;   // Continuous B/B time to trigger finish stop
 
 // --- ODOMETRY & UI ---
 unsigned long runStartMs    = 0;
