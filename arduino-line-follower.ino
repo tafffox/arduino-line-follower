@@ -21,19 +21,26 @@ const int ANA_L = A4;
 const int ANA_R = A5;
 
 // --- TRACK-TUNED SPEEDS ---
-int baseSpeed    = 115;  // Controlled cruise speed
-int pivotOuter   = 220;  // Higher torque to snap into 45/90 deg turns
-int pivotLeftRev = -140; // Active reverse on healthy Left wheel
-int testSpeed    = 220;  // Mode 2 bench test speed
+int baseSpeed     = 95;
+int gentleOuter   = 145;  // Snappy alignment after pivot
+int gentleLeftRev = 0;  // Light reverse for left alignment
+int pivotOuter    = 255;  // Restore full torque to overcome friction on 90 deg pivot
+int pivotLeftRev  = -160; // Restore full reverse torque for 90 deg left
+int testSpeed     = 220;
 
 // --- TURN PERSISTENCE & FINISH STOP ---
-int lastDir = 0; // -1 = LEFT, 1 = RIGHT, 0 = straight
+int lastDir     = 0; // -1 = LEFT, 1 = RIGHT, 0 = straight
+bool sharp90    = false;
+bool recovering = false;
+bool finished   = false;
+unsigned long blackStartMs    = 0;
 unsigned long lastLineSeenMs  = 0;
 unsigned long allBlackStartMs = 0;
-bool finished = false;
 
-const unsigned long turnHoldMs   = 180; // W/W pivot persistence for 45/90 deg corners
-const unsigned long finishHoldMs = 150; // Continuous B/B time to trigger finish stop
+const unsigned long normalHoldMs   = 0; // Alignment hold for 45 deg & post-pivot
+const unsigned long sharp90HoldMs  = 1200; // Long W/W pivot for 90 deg turns
+const unsigned long sharpTriggerMs = 25;  // Single-sensor time to arm 90 deg mode
+const unsigned long finishHoldMs   = 50;  // Continuous B/B time to trigger finish stop
 
 // --- ODOMETRY & UI ---
 unsigned long runStartMs    = 0;
@@ -141,7 +148,7 @@ void loop() {
     bool rightBlack = SENSOR_ACTIVE_LOW ? (digitalRead(DIG_R) == LOW) : (digitalRead(DIG_R) == HIGH);
 
     if (mode == 0) {
-        // --- MODE 0: LINE TRACKING WITH FINISH STOP ---
+        // --- MODE 0: SMOOTH TRACKING + 90-DEG RECOVERY + FINISH STOP ---
         if (finished) {
             stopMotors();
             return;
@@ -151,7 +158,6 @@ void loop() {
         int rightCmd = 0;
 
         if (leftBlack && rightBlack) {
-            // B/B: start finish-line timer; keep pivoting/creeping until confirmed
             if (allBlackStartMs == 0) allBlackStartMs = now;
 
             if (now - allBlackStartMs >= finishHoldMs) {
@@ -162,42 +168,79 @@ void loop() {
                 return;
             }
 
-            lastLineSeenMs = now;
-            if (lastDir == -1) {
-                leftCmd = pivotLeftRev; rightCmd = pivotOuter;
-            } else if (lastDir == 1) {
-                leftCmd = pivotOuter;   rightCmd = 0;
-            } else {
-                leftCmd = baseSpeed;    rightCmd = baseSpeed;
-            }
+            leftCmd  = 70;
+            rightCmd = 70;
         } else {
-            allBlackStartMs = 0; // Reset finish timer if either sensor sees white
+            allBlackStartMs = 0;
 
             if (!leftBlack && !rightBlack) {
-                // W/W: hold pivot to recover from 45/90 deg corners, then straighten
-                if (lastDir != 0 && (now - lastLineSeenMs < turnHoldMs)) {
-                    if (lastDir == -1) {
-                        leftCmd = pivotLeftRev; rightCmd = pivotOuter;
+                blackStartMs = 0;
+                unsigned long holdLimit = sharp90 ? sharp90HoldMs : normalHoldMs;
+
+                if (lastDir != 0 && (now - lastLineSeenMs < holdLimit)) {
+                    if (sharp90) {
+                        recovering = true;
+                        if (lastDir == -1) {
+                            leftCmd = pivotLeftRev; rightCmd = pivotOuter;
+                        } else {
+                            leftCmd = pivotOuter;   rightCmd = 0;
+                        }
                     } else {
-                        leftCmd = pivotOuter;   rightCmd = 0;
+                        if (lastDir == -1) {
+                            leftCmd = gentleLeftRev; rightCmd = gentleOuter;
+                        } else {
+                            leftCmd = gentleOuter;   rightCmd = 0;
+                        }
                     }
                 } else {
-                    lastDir  = 0;
-                    leftCmd  = baseSpeed;
-                    rightCmd = baseSpeed;
+                    lastDir    = 0;
+                    sharp90    = false;
+                    recovering = false;
+                    leftCmd    = baseSpeed;
+                    rightCmd   = baseSpeed;
                 }
+
             } else if (leftBlack && !rightBlack) {
-                // B/W -> Immediate Left pivot
-                lastDir        = -1;
+                if (recovering) {
+                    sharp90      = false;
+                    recovering   = false;
+                    blackStartMs = now;
+                }
+                if (lastDir != -1) {
+                    lastDir      = -1;
+                    blackStartMs = now;
+                    sharp90      = false;
+                } else if (now - blackStartMs >= sharpTriggerMs) {
+                    sharp90 = true;
+                }
                 lastLineSeenMs = now;
-                leftCmd        = pivotLeftRev;
-                rightCmd       = pivotOuter;
+
+                if (sharp90) {
+                    leftCmd = pivotLeftRev;  rightCmd = pivotOuter;
+                } else {
+                    leftCmd = gentleLeftRev; rightCmd = gentleOuter;
+                }
+
             } else {
-                // W/B -> Immediate Right pivot
-                lastDir        = 1;
+                if (recovering) {
+                    sharp90      = false;
+                    recovering   = false;
+                    blackStartMs = now;
+                }
+                if (lastDir != 1) {
+                    lastDir      = 1;
+                    blackStartMs = now;
+                    sharp90      = false;
+                } else if (now - blackStartMs >= sharpTriggerMs) {
+                    sharp90 = true;
+                }
                 lastLineSeenMs = now;
-                leftCmd        = pivotOuter;
-                rightCmd       = 0;
+
+                if (sharp90) {
+                    leftCmd = pivotOuter;  rightCmd = 0;
+                } else {
+                    leftCmd = gentleOuter; rightCmd = 0;
+                }
             }
         }
 
@@ -213,9 +256,11 @@ void loop() {
             lcd.setCursor(0, 0);
             lcd.print("T:");
             lcd.print(elapsedSec, 1);
+            lcd.print("s");
             lcd.print(" D:");
             lcd.print((int)distanceCm);
-            lcd.print("cm   ");
+            lcd.print("cm");
+            lcd.print(sharp90 ? " 90" : "   ");
 
             lcd.setCursor(0, 1);
             lcd.print("L:");
