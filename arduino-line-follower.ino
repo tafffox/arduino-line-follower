@@ -1,54 +1,52 @@
 #include <LiquidCrystal.h>
 
-// Initialize LCD display pins
-LiquidCrystal lcd(8, 9, 4, 5, 6, 7); 
+LiquidCrystal lcd(8, 9, 4, 5, 6, 7);
 
-// --- QUICK POLARITY & DIRECTION CONFIG ---
-const bool LEFT_MOTOR_INVERT  = true;  // Verified: true drives Left wheels forward
-const bool RIGHT_MOTOR_INVERT = false; // Verified: false drives Right wheels forward
-const bool SENSOR_ACTIVE_LOW  = true;  // Verified: LOW = black line, HIGH = white floor
+// --- POLARITY & PINS (Swapped channels verified) ---
+const bool LEFT_MOTOR_INVERT  = false; // Healthy channel (A3/2/11)
+const bool RIGHT_MOTOR_INVERT = true;  // Dead half-bridge channel (A1/A2/3)
+const bool SENSOR_ACTIVE_LOW  = true;  // LOW = black line, HIGH = white floor
 
-// L298N Motor driver direction and PWM pins
-const int IN1 = A1;  // Motor A (Left) Direction 1 (Dead half-bridge on current L298N)
-const int IN2 = A2;  // Motor A (Left) Direction 2 (Working forward half-bridge)
-const int IN3 = A3;  // Motor B (Right) Direction 1
-const int IN4 = 2;   // Motor B (Right) Direction 2
+const int IN1 = A3; // Left Dir 1 (Healthy)
+const int IN2 = 2;  // Left Dir 2 (Healthy)
+const int ENA = 11; // Left PWM
 
-const int ENA = 3;   // Left motor speed (PWM ~)
-const int ENB = 11;  // Right motor speed (PWM ~)
+const int IN3 = A1; // Right Dir 1 (Dead half-bridge)
+const int IN4 = A2; // Right Dir 2 (Working forward)
+const int ENB = 3;  // Right PWM
 
-// IR Sensor Digital & Analog Pins
 const int DIG_L = 12;
 const int DIG_R = 13;
 const int ANA_L = A4;
 const int ANA_R = A5;
 
-// Track-tuned speed parameters (Brake-turn mode: inner wheel = 0, outer wheel boosted)
-int baseSpeed      = 125;  // Cruise speed (prevents overshooting acute kinks)
-int turnOuter      = 165;  // Outer wheel speed on sweeping U-curve
-int turnInner      = 85;   // Inner wheel speed on gentle curves (>=85 avoids TT motor stall)
-int pivotOuter     = 205;  // High outer-wheel torque while inner wheel brakes (0) on sharp corners
-int fastPivotOuter = 235;  // Max outer-wheel torque when both sensors hit an acute apex
+// --- TRACK-TUNED SPEEDS ---
+int baseSpeed    = 115;  // Controlled cruise speed
+int pivotOuter   = 220;  // Higher torque to snap into 45/90 deg turns
+int pivotLeftRev = -140; // Active reverse on healthy Left wheel
+int testSpeed    = 220;  // Mode 2 bench test speed
 
-// Corner state memory
-int lastDir = 0; // 0 = straight, -1 = last saw line on LEFT, 1 = last saw line on RIGHT
-unsigned long lastLineSeenMs = 0;
-const unsigned long cornerMemoryMs = 600; // Slightly longer window since inner wheel brakes at 0
+// --- TURN PERSISTENCE & FINISH STOP ---
+int lastDir = 0; // -1 = LEFT, 1 = RIGHT, 0 = straight
+unsigned long lastLineSeenMs  = 0;
+unsigned long allBlackStartMs = 0;
+bool finished = false;
 
-// Odometry & UI timing
-unsigned long runStartMs = 0;
-unsigned long lastStepMs = 0;
-float distanceCm = 0.0;
-const float speedCmPerSecAtFullPwm = 45.0; // Calibrate over 100cm on track
+const unsigned long turnHoldMs   = 180; // W/W pivot persistence for 45/90 deg corners
+const unsigned long finishHoldMs = 150; // Continuous B/B time to trigger finish stop
+
+// --- ODOMETRY & UI ---
+unsigned long runStartMs    = 0;
+unsigned long lastStepMs    = 0;
 unsigned long lastLcdUpdate = 0;
+float distanceCm = 0.0;
+const float speedCmPerSecAtFullPwm = 45.0;
 
-// Menu mode: 0 = Line Track, 1 = Bluetooth, 2 = Bench Hardware Test
-int mode = 0; 
+int mode = 0; // 0 = Line Track, 1 = Bluetooth, 2 = Hardware Test
 
 void setMotors(int leftSpeed, int rightSpeed) {
-    // Temporary hardware protection: clamp Left motor to forward/brake only (>= 0)
-    // Remove this line once the L298N module is replaced for Week 3
-    if (leftSpeed < 0) leftSpeed = 0;
+    // Hardware protection: clamp Right motor (A1/A2) to forward/brake only
+    if (rightSpeed < 0) rightSpeed = 0;
 
     if (LEFT_MOTOR_INVERT)  leftSpeed  = -leftSpeed;
     if (RIGHT_MOTOR_INVERT) rightSpeed = -rightSpeed;
@@ -56,33 +54,27 @@ void setMotors(int leftSpeed, int rightSpeed) {
     leftSpeed  = constrain(leftSpeed, -255, 255);
     rightSpeed = constrain(rightSpeed, -255, 255);
 
-    // Left motor (Motor A)
+    // Left motor
     if (leftSpeed > 0) {
-        digitalWrite(IN1, HIGH);
-        digitalWrite(IN2, LOW);
+        digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
         analogWrite(ENA, leftSpeed);
     } else if (leftSpeed < 0) {
-        digitalWrite(IN1, LOW);
-        digitalWrite(IN2, HIGH);
+        digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
         analogWrite(ENA, -leftSpeed);
     } else {
-        digitalWrite(IN1, LOW);
-        digitalWrite(IN2, LOW);
+        digitalWrite(IN1, LOW); digitalWrite(IN2, LOW);
         analogWrite(ENA, 0);
     }
 
-    // Right motor (Motor B)
+    // Right motor
     if (rightSpeed > 0) {
-        digitalWrite(IN3, HIGH);
-        digitalWrite(IN4, LOW);
+        digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
         analogWrite(ENB, rightSpeed);
     } else if (rightSpeed < 0) {
-        digitalWrite(IN3, LOW);
-        digitalWrite(IN4, HIGH);
+        digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
         analogWrite(ENB, -rightSpeed);
     } else {
-        digitalWrite(IN3, LOW);
-        digitalWrite(IN4, LOW);
+        digitalWrite(IN3, LOW); digitalWrite(IN4, LOW);
         analogWrite(ENB, 0);
     }
 }
@@ -92,30 +84,23 @@ void stopMotors() {
 }
 
 void setup() {
-    Serial.begin(9600); // HC-05 / HC-06 on D0 (RX) / D1 (TX)
+    Serial.begin(9600);
 
-    pinMode(ENA, OUTPUT);
-    pinMode(ENB, OUTPUT);
-    pinMode(IN1, OUTPUT);
-    pinMode(IN2, OUTPUT);
-    pinMode(IN3, OUTPUT);
-    pinMode(IN4, OUTPUT);
-
-    pinMode(DIG_L, INPUT);
-    pinMode(DIG_R, INPUT);
+    pinMode(ENA, OUTPUT); pinMode(ENB, OUTPUT);
+    pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+    pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+    pinMode(DIG_L, INPUT); pinMode(DIG_R, INPUT);
 
     stopMotors();
     lcd.begin(16, 2);
-    lcd.clear();
     lcd.print("Line Follower");
     lcd.setCursor(0, 1);
     lcd.print("Zun Yi & Andy");
-    delay(1200);
+    delay(1000);
 
     lcd.clear();
     lcd.print("UP/DN:Mode SEL:Ok");
 
-    // 3-mode selector menu
     while (true) {
         int btn = analogRead(A0);
         lcd.setCursor(0, 1);
@@ -123,15 +108,15 @@ void setup() {
         else if (mode == 1) lcd.print("2.Bluetooth Ctrl");
         else                lcd.print("3.Hardware Test ");
 
-        if (btn >= 70 && btn < 400) { // UP or DOWN button
+        if (btn >= 70 && btn < 400) {
             mode = (mode + 1) % 3;
             delay(250);
-        } else if (btn >= 580 && btn <= 850) { // SELECT button
+        } else if (btn >= 620 && btn <= 880) {
+            delay(200);
             break;
         }
     }
 
-    // Countdown only for active driving modes
     if (mode != 2) {
         for (int i = 3; i > 0; i--) {
             lcd.clear();
@@ -156,50 +141,63 @@ void loop() {
     bool rightBlack = SENSOR_ACTIVE_LOW ? (digitalRead(DIG_R) == LOW) : (digitalRead(DIG_R) == HIGH);
 
     if (mode == 0) {
-        // --- MODE 0: LINE TRACKING (Single-wheel brake pivot compatible) ---
+        // --- MODE 0: LINE TRACKING WITH FINISH STOP ---
+        if (finished) {
+            stopMotors();
+            return;
+        }
+
         int leftCmd = 0;
         int rightCmd = 0;
 
-        if (!leftBlack && !rightBlack) {
-            // Both on white: check corner memory for acute switchback recovery
-            if (lastDir != 0 && (now - lastLineSeenMs < cornerMemoryMs)) {
-                if (lastDir == -1) {
-                    // Sharp LEFT: brake Left wheel (0), drive Right wheel hard
-                    leftCmd  = 0;
-                    rightCmd = pivotOuter;
-                } else {
-                    // Sharp RIGHT: drive Left wheel hard, brake/reverse Right wheel
-                    leftCmd  = pivotOuter;
-                    rightCmd = 0;
-                }
-            } else {
-                lastDir  = 0;
-                leftCmd  = baseSpeed;
-                rightCmd = baseSpeed;
+        if (leftBlack && rightBlack) {
+            // B/B: start finish-line timer; keep pivoting/creeping until confirmed
+            if (allBlackStartMs == 0) allBlackStartMs = now;
+
+            if (now - allBlackStartMs >= finishHoldMs) {
+                finished = true;
+                stopMotors();
+                lcd.setCursor(0, 1);
+                lcd.print("FINISHED!       ");
+                return;
             }
-        } else if (leftBlack && !rightBlack) {
-            // Line under LEFT sensor -> smooth differential turn LEFT
-            lastDir        = -1;
+
             lastLineSeenMs = now;
-            leftCmd        = turnInner;
-            rightCmd       = turnOuter;
-        } else if (!leftBlack && rightBlack) {
-            // Line under RIGHT sensor -> smooth differential turn RIGHT
-            lastDir        = 1;
-            lastLineSeenMs = now;
-            leftCmd        = turnOuter;
-            rightCmd       = turnInner;
-        } else {
-            // Both on black (acute apex / T-junction / stop bar)
             if (lastDir == -1) {
-                leftCmd  = 0;
-                rightCmd = fastPivotOuter;
+                leftCmd = pivotLeftRev; rightCmd = pivotOuter;
             } else if (lastDir == 1) {
-                leftCmd  = fastPivotOuter;
-                rightCmd = 0;
+                leftCmd = pivotOuter;   rightCmd = 0;
             } else {
-                leftCmd  = 0;
-                rightCmd = 0;
+                leftCmd = baseSpeed;    rightCmd = baseSpeed;
+            }
+        } else {
+            allBlackStartMs = 0; // Reset finish timer if either sensor sees white
+
+            if (!leftBlack && !rightBlack) {
+                // W/W: hold pivot to recover from 45/90 deg corners, then straighten
+                if (lastDir != 0 && (now - lastLineSeenMs < turnHoldMs)) {
+                    if (lastDir == -1) {
+                        leftCmd = pivotLeftRev; rightCmd = pivotOuter;
+                    } else {
+                        leftCmd = pivotOuter;   rightCmd = 0;
+                    }
+                } else {
+                    lastDir  = 0;
+                    leftCmd  = baseSpeed;
+                    rightCmd = baseSpeed;
+                }
+            } else if (leftBlack && !rightBlack) {
+                // B/W -> Immediate Left pivot
+                lastDir        = -1;
+                lastLineSeenMs = now;
+                leftCmd        = pivotLeftRev;
+                rightCmd       = pivotOuter;
+            } else {
+                // W/B -> Immediate Right pivot
+                lastDir        = 1;
+                lastLineSeenMs = now;
+                leftCmd        = pivotOuter;
+                rightCmd       = 0;
             }
         }
 
@@ -215,20 +213,18 @@ void loop() {
             lcd.setCursor(0, 0);
             lcd.print("T:");
             lcd.print(elapsedSec, 1);
-            lcd.print("s D:");
+            lcd.print(" D:");
             lcd.print((int)distanceCm);
             lcd.print("cm   ");
 
             lcd.setCursor(0, 1);
             lcd.print("L:");
             lcd.print(leftBlack ? "B" : "W");
-            lcd.print("(");
-            lcd.print(rawL);
-            lcd.print(") R:");
+            lcd.print(" R:");
             lcd.print(rightBlack ? "B" : "W");
-            lcd.print("(");
-            lcd.print(rawR);
-            lcd.print(") ");
+            lcd.print(" D:");
+            lcd.print(lastDir);
+            lcd.print("    ");
         }
 
     } else if (mode == 1) {
@@ -237,9 +233,9 @@ void loop() {
             char cmd = Serial.read();
             switch (cmd) {
                 case 'F': case 'f': setMotors(baseSpeed, baseSpeed); break;
-                case 'B': case 'b': setMotors(0, -baseSpeed); break; // Right-wheel reverse swing
-                case 'L': case 'l': setMotors(0, pivotOuter); break; // Left turn (brake left)
-                case 'R': case 'r': setMotors(pivotOuter, 0); break; // Right turn (brake right)
+                case 'B': case 'b': setMotors(-baseSpeed, 0); break;
+                case 'L': case 'l': setMotors(pivotLeftRev, pivotOuter); break;
+                case 'R': case 'r': setMotors(pivotOuter, 0); break;
                 case 'S': case 's': stopMotors(); break;
             }
         }
@@ -249,52 +245,31 @@ void loop() {
             lcd.setCursor(0, 0);
             lcd.print("BT Mode Active  ");
             lcd.setCursor(0, 1);
-            lcd.print("A4:");
-            lcd.print(rawL);
-            lcd.print(" A5:");
-            lcd.print(rawR);
+            lcd.print("A4:"); lcd.print(rawL);
+            lcd.print(" A5:"); lcd.print(rawR);
             lcd.print("    ");
         }
 
     } else {
-        // --- MODE 2: BENCH HARDWARE TEST (With 200ms voltage-droop latch) ---
-        static unsigned long holdUntil = 0;
-        static int latchedL = 0;
-        static int latchedR = 0;
-
+        // --- MODE 2: BENCH HARDWARE TEST ---
         int btn = analogRead(A0);
-        if (btn < 60) {                         // RIGHT (measured 0) -> Right motor forward
-            latchedL = 0;    latchedR = 180;  holdUntil = now + 200;
-        } else if (btn >= 70 && btn < 210) {    // UP -> Both motors forward
-            latchedL = 180;  latchedR = 180;  holdUntil = now + 200;
-        } else if (btn >= 210 && btn < 400) {   // DOWN -> Right reverse (Left clamped to 0)
-            latchedL = -180; latchedR = -180; holdUntil = now + 200;
-        } else if (btn >= 400 && btn < 560) {   // LEFT (measured 481) -> Left motor forward
-            latchedL = 180;  latchedR = 0;    holdUntil = now + 200;
-        }
-
-        if (now < holdUntil) {
-            setMotors(latchedL, latchedR);
-        } else {
-            stopMotors();
-        }
+        if (btn < 60)                        setMotors(0, testSpeed);          // RIGHT
+        else if (btn >= 60 && btn < 210)     setMotors(testSpeed, testSpeed);  // UP
+        else if (btn >= 210 && btn < 400)    setMotors(-testSpeed, 0);         // DOWN
+        else if (btn >= 400 && btn < 620)    setMotors(testSpeed, 0);          // LEFT
+        else                                 stopMotors();
 
         if (now - lastLcdUpdate >= 150) {
             lastLcdUpdate = now;
             lcd.setCursor(0, 0);
-            lcd.print("B:");
-            lcd.print(btn);
-            lcd.print(" L:");
-            lcd.print(leftBlack ? "B" : "W");
-            lcd.print(" R:");
-            lcd.print(rightBlack ? "B" : "W");
+            lcd.print("B:"); lcd.print(btn);
+            lcd.print(" L:"); lcd.print(leftBlack ? "B" : "W");
+            lcd.print(" R:"); lcd.print(rightBlack ? "B" : "W");
             lcd.print("   ");
 
             lcd.setCursor(0, 1);
-            lcd.print("A4:");
-            lcd.print(rawL);
-            lcd.print(" A5:");
-            lcd.print(rawR);
+            lcd.print("A4:"); lcd.print(rawL);
+            lcd.print(" A5:"); lcd.print(rawR);
             lcd.print("    ");
         }
     }
