@@ -3,9 +3,10 @@
 LiquidCrystal lcd(8, 9, 4, 5, 6, 7);
 
 // --- POLARITY & PINS (Swapped channels verified) ---
-const bool LEFT_MOTOR_INVERT  = false; // Healthy channel (A3/2/11)
-const bool RIGHT_MOTOR_INVERT = true;  // Dead half-bridge channel (A1/A2/3)
-const bool SENSOR_ACTIVE_LOW  = true;  // LOW = black line, HIGH = white floor
+const bool LEFT_MOTOR_INVERT        = false; // Healthy channel (A3/2/11)
+const bool RIGHT_MOTOR_INVERT       = true;  // Dead half-bridge channel (A1/A2/3)
+const bool LEFT_SENSOR_ACTIVE_LOW   = false; // Commercial TCRT5000 (HIGH = black, LOW = white)
+const bool RIGHT_SENSOR_ACTIVE_LOW  = true;  // Veroboard sensor (LOW = black, HIGH = white)
 
 const int IN1 = A3; // Left Dir 1 (Healthy)
 const int IN2 = 2;  // Left Dir 2 (Healthy)
@@ -17,15 +18,14 @@ const int ENB = 3;  // Right PWM
 
 const int DIG_L = 12;
 const int DIG_R = 13;
-const int ANA_L = A4;
-const int ANA_R = A5;
 
 // --- TRACK-TUNED SPEEDS ---
-int baseSpeed     = 11;
-int gentleOuter   = 180;  // Snappy alignment after pivot
+int kickSpeed     = 175;  // Brief burst to break static friction
+int baseSpeed     = 100;   // Slower, steadier cruise once rolling
+int gentleOuter   = 175;  // Snappy alignment after pivot
 int gentleLeftRev = 0;    // Brake on left alignment
 int pivotOuter    = 255;  // Full torque to overcome friction on 90 deg pivot
-int pivotLeftRev  = 0; // Full reverse torque for 90 deg left
+int pivotLeftRev  = -160;    // Brake on left 90 deg pivot
 int testSpeed     = 220;
 
 // --- TURN PERSISTENCE & FINISH STOP ---
@@ -36,11 +36,13 @@ bool finished   = false;
 unsigned long blackStartMs    = 0;
 unsigned long lastLineSeenMs  = 0;
 unsigned long allBlackStartMs = 0;
+unsigned long straightStartMs = 0;
 
-const unsigned long normalHoldMs   = 0;    // Stops holding normal turns past the tape
+const unsigned long kickMs         = 50;   // Duration of fast kick-start on straights
+const unsigned long normalHoldMs   = 2000;    // Stops holding normal turns past the tape
 const unsigned long sharp90HoldMs  = 1200; // Long W/W pivot for 90 deg turns
-const unsigned long sharpTriggerMs = 25;   // Single-sensor time to arm 90 deg mode
-const unsigned long finishHoldMs   = 50;   // Continuous B/B time to trigger finish stop
+const unsigned long sharpTriggerMs = 99999;   // Single-sensor time to arm 90 deg mode
+const unsigned long finishHoldMs   = 200;   // Continuous B/B time to trigger finish stop
 
 // --- ODOMETRY & UI ---
 unsigned long runStartMs    = 0;
@@ -142,13 +144,11 @@ void loop() {
     float dt = (now - lastStepMs) / 1000.0;
     lastStepMs = now;
 
-    int rawL = analogRead(ANA_L);
-    int rawR = analogRead(ANA_R);
-    bool leftBlack  = SENSOR_ACTIVE_LOW ? (digitalRead(DIG_L) == LOW) : (digitalRead(DIG_L) == HIGH);
-    bool rightBlack = SENSOR_ACTIVE_LOW ? (digitalRead(DIG_R) == LOW) : (digitalRead(DIG_R) == HIGH);
+    bool leftBlack  = LEFT_SENSOR_ACTIVE_LOW  ? (digitalRead(DIG_L) == LOW) : (digitalRead(DIG_L) == HIGH);
+    bool rightBlack = RIGHT_SENSOR_ACTIVE_LOW ? (digitalRead(DIG_R) == LOW) : (digitalRead(DIG_R) == HIGH);
 
     if (mode == 0) {
-        // --- MODE 0: SMOOTH TRACKING + 90-DEG RECOVERY + FINISH STOP ---
+        // --- MODE 0: SMOOTH TRACKING + KICK-START + 90-DEG RECOVERY + FINISH STOP ---
         if (finished) {
             stopMotors();
             return;
@@ -158,6 +158,7 @@ void loop() {
         int rightCmd = 0;
 
         if (leftBlack && rightBlack) {
+            straightStartMs = 0;
             if (allBlackStartMs == 0) allBlackStartMs = now;
 
             if (now - allBlackStartMs >= finishHoldMs) {
@@ -178,6 +179,7 @@ void loop() {
                 unsigned long holdLimit = sharp90 ? sharp90HoldMs : normalHoldMs;
 
                 if (lastDir != 0 && (now - lastLineSeenMs < holdLimit)) {
+                    straightStartMs = 0;
                     if (sharp90) {
                         recovering = true;
                         if (lastDir == -1) {
@@ -196,11 +198,14 @@ void loop() {
                     lastDir    = 0;
                     sharp90    = false;
                     recovering = false;
-                    leftCmd    = baseSpeed;
-                    rightCmd   = baseSpeed;
+                    if (straightStartMs == 0) straightStartMs = now;
+                    int spd  = (now - straightStartMs < kickMs) ? kickSpeed : baseSpeed;
+                    leftCmd  = spd;
+                    rightCmd = spd;
                 }
 
             } else if (leftBlack && !rightBlack) {
+                straightStartMs = 0;
                 if (recovering) {
                     sharp90      = false;
                     recovering   = false;
@@ -222,6 +227,7 @@ void loop() {
                 }
 
             } else {
+                straightStartMs = 0;
                 if (recovering) {
                     sharp90      = false;
                     recovering   = false;
@@ -290,9 +296,9 @@ void loop() {
             lcd.setCursor(0, 0);
             lcd.print("BT Mode Active  ");
             lcd.setCursor(0, 1);
-            lcd.print("A4:"); lcd.print(rawL);
-            lcd.print(" A5:"); lcd.print(rawR);
-            lcd.print("    ");
+            lcd.print("L:"); lcd.print(leftBlack ? "B" : "W");
+            lcd.print(" R:"); lcd.print(rightBlack ? "B" : "W");
+            lcd.print("        ");
         }
 
     } else {
@@ -313,9 +319,7 @@ void loop() {
             lcd.print("   ");
 
             lcd.setCursor(0, 1);
-            lcd.print("A4:"); lcd.print(rawL);
-            lcd.print(" A5:"); lcd.print(rawR);
-            lcd.print("    ");
+            lcd.print("Digital Mode    ");
         }
     }
 }
