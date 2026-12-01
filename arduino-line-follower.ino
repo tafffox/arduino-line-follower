@@ -19,6 +19,23 @@ const int ENB = 3;  // Right PWM
 const int DIG_L = 12;
 const int DIG_R = 13;
 
+const int trigPin = A4;
+const int echoPin = A5;
+
+const float stopDistance = 15.0;
+// --- OBSTACLE AVOIDANCE ---
+const int avoidSpeed = 100;
+const int turnSpeed = 175;
+
+const unsigned long leftTurnMs = 1200;
+const unsigned long rightTurnMs = 1200; 
+
+const unsigned long sidewaysMs = 700;
+const unsigned long bypassMs = 1200;
+const unsigned long searchTimeoutMs = 2500;
+
+bool avoidanceFailed = false;
+
 // --- TRACK-TUNED SPEEDS ---
 int kickSpeed     = 175;  // Brief burst to break static friction
 int baseSpeed     = 100;   // Slower, steadier cruise once rolling
@@ -92,6 +109,131 @@ void stopMotors() {
     setMotors(0, 0);
 }
 
+float getDistance() {
+    digitalWrite(trigPin, LOW);
+    delayMicroseconds(2);
+
+    digitalWrite(trigPin, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(trigPin, LOW);
+
+    unsigned long duration = pulseIn(echoPin, HIGH, 30000UL);
+
+    if (duration == 0) {
+        return -1.0;
+    }
+
+    return duration * 0.0343/ 2.0;
+}
+
+//Move forward while checking for obstacles
+bool safeForward(unsigned long duration) {
+    unsigned long start = millis();
+
+    while (millis() - start < duration) {
+        float range = getDistance();
+
+        if (range > 0 && range <= stopDistance) {
+            stopMotors();
+            return false;
+        }
+
+        setMotors(avoidSpeed, avoidSpeed);
+        delay(60);
+    }
+
+    stopMotors();
+    return true;
+}
+
+//Obstacle avoidance function
+bool avoidObstacle() {
+    stopMotors();
+
+    lcd.clear();
+    lcd.print("AVOIDING OBJECT");
+
+    delay(300);
+
+    //1. Turn left
+    setMotors(0, turnSpeed);
+    delay(leftTurnMs);
+    stopMotors();
+    delay(200);
+
+    //2. Move away from the track
+    if (!safeForward(sidewaysMs)) return false;
+
+    //3. Turn right
+    setMotors(turnSpeed, 0);
+    delay(rightTurnMs);
+    stopMotors();
+    delay(200);
+
+    //4. Move past the obstacle
+    if (!safeForward(bypassMs)) return false;
+
+    //5. Turn right towards the track
+    setMotors(turnSpeed, 0);
+    delay(rightTurnMs);
+    stopMotors();
+    delay(200);
+
+    //6. Search for the black line
+    lcd.clear();
+    lcd.print("FINDING LINE");
+
+    unsigned long searchStart = millis();
+
+    while (millis() - searchStart <searchTimeoutMs) {
+        bool leftBlack = LEFT_SENSOR_ACTIVE_LOW
+             ? digitalRead(DIG_L) == LOW
+             : digitalRead(DIG_L) == HIGH;
+        bool rightBlack = RIGHT_SENSOR_ACTIVE_LOW
+             ? digitalRead(DIG_R) == LOW
+             : digitalRead(DIG_R) == HIGH;
+
+        if (leftBlack || rightBlack) {
+
+            stopMotors();
+
+            //Turn LEFT towards original direction
+            setMotors(0, turnSpeed);
+            delay(leftTurnMs);
+            stopMotors();
+
+            //Reset line-following variables
+            lastDir = 0;
+            sharp90 = false;
+            recovering = false;
+            blackStartMs = 0;
+            straightStartMs = 0;
+            allBlackStartMs = 0;
+            lastLineSeenMs = millis();
+            lastStepMs = millis();
+
+            lcd.clear();
+            lcd.print("LINE FOUND!");
+
+            return true;
+        }
+
+        float range = getDistance();
+
+        if (range > 0 && range <= stopDistance) {
+            stopMotors();
+            return false;
+        }
+
+        setMotors(avoidSpeed, avoidSpeed);
+        delay(60);
+    }
+
+    //Stop if line cannot be found
+    stopMotors();
+    return false;
+}
+
 void setup() {
     Serial.begin(9600);
 
@@ -99,6 +241,10 @@ void setup() {
     pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
     pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
     pinMode(DIG_L, INPUT); pinMode(DIG_R, INPUT);
+
+    pinMode(trigPin, OUTPUT);
+    pinMode(echoPin, INPUT);
+    digitalWrite(trigPin, LOW);
 
     stopMotors();
     lcd.begin(16, 2);
@@ -137,6 +283,7 @@ void setup() {
     lcd.clear();
     runStartMs = millis();
     lastStepMs = runStartMs;
+
 }
 
 void loop() {
@@ -151,6 +298,46 @@ void loop() {
         // --- MODE 0: SMOOTH TRACKING + KICK-START + 90-DEG RECOVERY + FINISH STOP ---
         if (finished) {
             stopMotors();
+            return;
+        }
+
+        // --- ULTRASONIC OBSTACLE DETECTION---
+        static unsigned long lastUltrasonicMs = 0;
+        static float obstacleDistance = -1.0;
+
+        if (millis() - lastUltrasonicMs >= 60) {
+            lastUltrasonicMs = millis ();
+            obstacleDistance = getDistance();
+
+            Serial.print("Ultrasonic: ");
+            Serial.println(obstacleDistance);
+        }
+
+        if (obstacleDistance <= stopDistance) {
+            stopMotors();
+
+            straightStartMs = 0;
+            allBlackStartMs = 0;
+
+            if (now - lastLcdUpdate >= 200) {
+                lastLcdUpdate = now;
+
+                lcd.setCursor(0, 0);
+                lcd.print("OBSTACLE STOP   ");
+
+                lcd.setCursor(0, 1);
+                lcd.print("                  ");
+                lcd.setCursor(0, 1);
+
+                if (obstacleDistance < 0) {
+                    lcd.print("No ECHO"); 
+                } else {
+                    lcd.print("Range:");
+                    lcd.print(obstacleDistance, 1);
+                    lcd.print("cm");
+                }
+            }
+
             return;
         }
 
@@ -260,37 +447,55 @@ void loop() {
             float elapsedSec = (now - runStartMs) / 1000.0;
 
             lcd.setCursor(0, 0);
+            lcd.print("                  ");
+            lcd.setCursor(0, 0);
+
             lcd.print("T:");
             lcd.print(elapsedSec, 1);
-            lcd.print("s");
-            lcd.print(" D:");
+            lcd.print("s D:");
             lcd.print((int)distanceCm);
             lcd.print("cm");
-            lcd.print(sharp90 ? " 90" : "   ");
 
             lcd.setCursor(0, 1);
-            lcd.print("L:");
-            lcd.print(leftBlack ? "B" : "W");
-            lcd.print(" R:");
-            lcd.print(rightBlack ? "B" : "W");
-            lcd.print(" D:");
-            lcd.print(lastDir);
-            lcd.print("    ");
+            lcd.print("             ");
+            lcd.setCursor(0, 1);
+
+            lcd.print("Range:");
+            lcd.print(obstacleDistance, 1);
+            lcd.print("cm");
+
         }
 
     } else if (mode == 1) {
         // --- MODE 1: BLUETOOTH CONTROL ---
+        stopMotors();
+
+        lcd.setCursor(0, 0);
+        lcd.print("BT Mode Active  ");
+
+        static int count = 0;
+
         if (Serial.available() > 0) {
             char cmd = Serial.read();
-            switch (cmd) {
-                case 'F': case 'f': setMotors(baseSpeed, baseSpeed); break;
-                case 'B': case 'b': setMotors(-baseSpeed, 0); break;
-                case 'L': case 'l': setMotors(pivotLeftRev, pivotOuter); break;
-                case 'R': case 'r': setMotors(pivotOuter, 0); break;
-                case 'S': case 's': stopMotors(); break;
+
+            if (cmd == '\n' || cmd == '\r'){
+                return;
             }
+
+            count++;
+
+            lcd.setCursor(0, 1);
+            lcd.print("             ");
+            lcd.setCursor(0, 1);
+
+            lcd.print(cmd);
+            lcd.print("RX: ");
+            lcd.print((int)cmd);
+            lcd.print("N");
+            lcd.print(count);
         }
 
+        /*
         if (now - lastLcdUpdate >= 250) {
             lastLcdUpdate = now;
             lcd.setCursor(0, 0);
@@ -300,6 +505,7 @@ void loop() {
             lcd.print(" R:"); lcd.print(rightBlack ? "B" : "W");
             lcd.print("        ");
         }
+        */
 
     } else {
         // --- MODE 2: BENCH HARDWARE TEST ---
