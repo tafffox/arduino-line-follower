@@ -53,7 +53,7 @@ const unsigned long rotationTimeoutMs = 20000;
 // ========================================
 
 const int kickSpeed = 175;
-const int baseSpeed = 165;
+const int baseSpeed = 200;
 const int gentleOuter = 200;
 const int gentleInner = 0;
 
@@ -65,11 +65,12 @@ const unsigned long finishHoldMs = 100;
 // RAMP & TEST SPEEDS
 // ========================================
 
-const int rampApproachSpeed = 180;
+const int rampApproachSpeed = 255;
 const int uphillSpeed = 255;
+const int crestSpeed = 255;
 const int downhillSpeed = 100;
-const int rotationLeftSpeed = -160;
-const int rotationRightSpeed = 160;
+const int rotationLeftSpeed = -200;
+const int rotationRightSpeed = 200;
 const int testSpeed = 220;
 
 // ========================================
@@ -109,7 +110,9 @@ unsigned long lastMpuReadMs = 0;
 const float uphillBoostThreshold = 6.5;
 const float uphillThreshold = 8.0;
 const float flatThreshold = 3.0;
+const float topFlatThreshold = 4.5;
 const unsigned long stableAngleMs = 300;
+const unsigned long topStableMs = 80;
 
 float maxRampAngle = 0.0;
 
@@ -451,7 +454,7 @@ void updateMPU(unsigned long now) {
 
   pitch = atan2(-ay, sqrt(ax * ax + az * az)) * 180.0 / PI;
   pitch = -(pitch - pitchOffset);
-  filteredPitch = 0.9 * filteredPitch + 0.1 * pitch;
+  filteredPitch = 0.7 * filteredPitch + 0.3 * pitch;
 
   float gyroZ = g.gyro.z - gyroOffset;
   yaw += gyroZ * 180.0 / PI * dt;
@@ -471,11 +474,13 @@ void detectRamp(unsigned long now) {
     maxRampAngle = filteredPitch;
   }
 
-  if (climbedRamp && abs(filteredPitch) <= flatThreshold) {
+  if (climbedRamp && filteredPitch <= topFlatThreshold) {
     if (flatStartMs == 0) flatStartMs = now;
-    if (now - flatStartMs >= stableAngleMs) {
+    if (now - flatStartMs >= topStableMs) {
       reachedTop = true;
       topStartMs = now;
+      setMotors(-140, -140);
+      delay(60);
       stopMotors();
       resetTracking();
     }
@@ -682,7 +687,10 @@ void runRampMode(bool leftBlack, bool rightBlack, unsigned long now) {
 
   // 1. Before reaching top of ramp
   if (!reachedTop) {
-    if (climbedRamp || filteredPitch >= uphillBoostThreshold) {
+    if (climbedRamp && filteredPitch < uphillBoostThreshold) {
+      setMotors(crestSpeed, crestSpeed);
+      resetTracking();
+    } else if (climbedRamp || filteredPitch >= uphillBoostThreshold) {
       setMotors(uphillSpeed, uphillSpeed);
       resetTracking();
     } else if (RAMP_APPROACH_LINE_FOLLOW) {
