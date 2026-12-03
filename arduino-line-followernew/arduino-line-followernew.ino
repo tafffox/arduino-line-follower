@@ -19,6 +19,10 @@ const bool RIGHT_SENSOR_ACTIVE_LOW = true;
 // Toggle 340cm 3-second stop inside pure Line Tracking mode
 const bool ENABLE_340_STOP_IN_LINE_MODE = true;
 
+// Toggle line following before and after the ramp in Mode 2 (Ramp + 360)
+const bool RAMP_APPROACH_LINE_FOLLOW = false;   // false = drive straight onto ramp
+const bool RAMP_POST_EXIT_LINE_FOLLOW = true;   // false = stay straight after ramp too
+
 const int IN1 = A3;
 const int IN2 = 2;
 const int ENA = 11;
@@ -50,17 +54,18 @@ const unsigned long rotationTimeoutMs = 20000;
 
 const int kickSpeed = 175;
 const int baseSpeed = 165;
-const int gentleOuter = 175;
-const int gentleInner = 100
+const int gentleOuter = 200;
+const int gentleInner = 0;
 
 const unsigned long kickMs = 50;
 const unsigned long normalHoldMs = 2000;
-const unsigned long finishHoldMs = 200;
+const unsigned long finishHoldMs = 100;
 
 // ========================================
 // RAMP & TEST SPEEDS
 // ========================================
 
+const int rampApproachSpeed = 180;
 const int uphillSpeed = 255;
 const int downhillSpeed = 100;
 const int rotationLeftSpeed = -160;
@@ -675,20 +680,31 @@ void runRampMode(bool leftBlack, bool rightBlack, unsigned long now) {
     return;
   }
 
-  // On uphill slope: drive straight at full power, uninterrupted by IR sensors
-  if (!reachedTop && (climbedRamp || filteredPitch >= uphillBoostThreshold)) {
-    setMotors(uphillSpeed, uphillSpeed);
-    resetTracking();
+  // 1. Before reaching top of ramp
+  if (!reachedTop) {
+    if (climbedRamp || filteredPitch >= uphillBoostThreshold) {
+      setMotors(uphillSpeed, uphillSpeed);
+      resetTracking();
+    } else if (RAMP_APPROACH_LINE_FOLLOW) {
+      followLineCore(leftBlack, rightBlack, now, false);
+    } else {
+      setMotors(rampApproachSpeed, rampApproachSpeed);
+      resetTracking();
+    }
 
-    // On downhill slope after 360: drive straight down until flat
-  } else if (rotationDone && !rampExited && (downhillDetected || filteredPitch <= -uphillBoostThreshold)) {
+  // 2. After 360° turn, driving off the top and down the ramp
+  } else if (rotationDone && !rampExited) {
     setMotors(downhillSpeed, downhillSpeed);
     resetTracking();
 
-    // Lead-in before ramp, or flat track after exiting ramp: use reliable line tracking
-  } else {
-    bool allowFinish = rampExited && distanceStopDone;
-    followLineCore(leftBlack, rightBlack, now, allowFinish);
+  // 3. Flat ground after exiting the ramp
+  } else if (rampExited) {
+    if (RAMP_POST_EXIT_LINE_FOLLOW) {
+      bool allowFinish = distanceStopDone;
+      followLineCore(leftBlack, rightBlack, now, allowFinish);
+    } else {
+      setMotors(baseSpeed, baseSpeed);
+    }
   }
 
   drawRampLCD(now);
